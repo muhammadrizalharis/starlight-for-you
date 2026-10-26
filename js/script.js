@@ -393,28 +393,53 @@
   if (stage) {
     var items = $$(".c-item", stage);
     var n = items.length;
-    var small = window.innerWidth < 640;
-    var radius = small ? 230 : 330;
-    var current = 0;
     var stepDeg = 360 / n;
+    var radius = 330;
 
+    function computeRadius() {
+      var small = window.innerWidth < 640;
+      var itemW = small ? 180 : 230;
+      var gap = small ? 1.18 : 1.30;              // beri jarak antar foto
+      // radius ring yang pas agar foto tidak saling tumpuk, makin banyak foto makin lebar
+      var r = (itemW * gap) / (2 * Math.tan(Math.PI / n));
+      radius = Math.max(small ? 240 : 320, r);
+    }
     function layout() {
       items.forEach(function (it, i) {
-        var a = stepDeg * i;
-        it.style.transform = "rotateY(" + a + "deg) translateZ(" + radius + "px)";
+        it.dataset.baseAngle = stepDeg * i;
+        it.style.transform = "rotateY(" + (stepDeg * i) + "deg) translateZ(" + radius + "px)";
       });
     }
+    computeRadius();
     layout();
 
     var angleDeg = 0;      // rotasi stage saat ini (derajat)
-    var autoSpeed = 7;     // deg/detik — pelan, halus, elegan
+    var autoSpeed = 6.5;   // deg/detik — pelan, halus, elegan
     var vel = 0;           // dorongan tambahan (tombol/lempar), meluruh mulus
     var dragging = false, startX = 0, moved = 0, baseAngle = 0;
     var lastMoveX = 0, lastMoveT = 0, flingVel = 0;
     var lastT = 0;
 
+    function norm180(a) { a = ((a % 360) + 360) % 360; return a > 180 ? a - 360 : a; }
+
     function render() {
       stage.style.transform = "translateZ(-" + radius + "px) rotateY(" + angleDeg + "deg)";
+      // kedalaman: foto yang menghadap kamera jadi terang & sedikit membesar,
+      // yang di belakang meredup — efek coverflow premium
+      for (var i = 0; i < n; i++) {
+        var it = items[i];
+        var delta = norm180(angleDeg + stepDeg * i);     // 0 = paling depan
+        var f = Math.cos(delta * Math.PI / 180);         // 1 depan, -1 belakang
+        var t = (f + 1) / 2;                             // 0..1
+        var scale = 0.86 + 0.20 * Math.max(0, f);        // hanya depan membesar
+        var opacity = (0.28 + 0.72 * t).toFixed(3);
+        var bright = (0.5 + 0.5 * t).toFixed(3);
+        it.style.transform = "rotateY(" + (stepDeg * i) + "deg) translateZ(" + radius + "px) scale(" + scale.toFixed(3) + ")";
+        it.style.opacity = opacity;
+        it.style.filter = "brightness(" + bright + ")";
+        it.style.zIndex = String(Math.round(t * 100));
+        it.classList.toggle("c-front", Math.abs(delta) < stepDeg / 2);
+      }
     }
     render();
 
@@ -432,9 +457,11 @@
     }
     requestAnimationFrame(frame);
 
+    window.addEventListener("resize", function () { computeRadius(); layout(); render(); });
+
     var pn = $("#cNext"), pp = $("#cPrev");
-    if (pn) pn.addEventListener("click", function () { vel -= 150; });
-    if (pp) pp.addEventListener("click", function () { vel += 150; });
+    if (pn) pn.addEventListener("click", function () { vel -= stepDeg * 5; });
+    if (pp) pp.addEventListener("click", function () { vel += stepDeg * 5; });
 
     // seret / lempar (drag & fling)
     stage.addEventListener("pointerdown", function (e) {
@@ -574,49 +601,79 @@
   var musicBtn = $("#musicToggle");
   if (musicBtn && music) {
     music.volume = 0.0;
-    var playing = false;
-    var started = false;
+    var TARGET_VOL = 0.55;
+    var playing = false;     // apakah audio sedang berjalan (muted atau tidak)
+    var audible = false;     // apakah sudah terdengar (unmuted + fade)
+    var fadeIv = null;
 
     function fadeTo(target, done) {
-      var step = target > music.volume ? 0.04 : -0.04;
-      var iv = setInterval(function () {
+      if (fadeIv) clearInterval(fadeIv);
+      var step = target > music.volume ? 0.04 : -0.05;
+      fadeIv = setInterval(function () {
         music.volume = Math.min(1, Math.max(0, music.volume + step));
         if ((step > 0 && music.volume >= target) || (step < 0 && music.volume <= target)) {
-          music.volume = target; clearInterval(iv); if (done) done();
+          music.volume = target; clearInterval(fadeIv); fadeIv = null; if (done) done();
         }
       }, 40);
     }
 
-    function startMusic() {
-      if (playing) return;
-      music.play().then(function () {
-        playing = true; musicBtn.classList.add("playing");
-        fadeTo(0.55);
-      }).catch(function () {});
+    // Mulai playback secepat mungkin. Autoplay BERSUARA sering diblokir,
+    // tapi autoplay BISU (muted) diizinkan — jadi lagu langsung "berjalan",
+    // lalu kita hidupkan suaranya pada interaksi sekecil apa pun.
+    function tryPlay() {
+      return music.play().then(function () {
+        playing = true;
+        if (!music.muted) { musicBtn.classList.add("playing"); audible = true; fadeTo(TARGET_VOL); }
+      }).catch(function () { return null; });
     }
-    function stopMusic() {
-      if (!playing) return;
+    function boot() {
+      // 1) coba langsung bersuara (kalau browser mengizinkan)
+      music.muted = false;
+      tryPlay().then(function () {
+        if (!playing) {
+          // 2) gagal → mulai bisu dulu supaya posisi lagu tetap jalan
+          music.muted = true;
+          tryPlay();
+        }
+      });
+    }
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", boot);
+    } else { boot(); }
+
+    function makeAudible() {
+      music.muted = false;
+      if (!playing) { tryPlay(); }
+      else { music.play().catch(function () {}); }
+      audible = true;
+      playing = true;
+      musicBtn.classList.add("playing");
+      fadeTo(TARGET_VOL);
+    }
+    function pauseMusic() {
       fadeTo(0.0, function () { music.pause(); });
-      playing = false; musicBtn.classList.remove("playing");
+      playing = false; audible = false;
+      musicBtn.classList.remove("playing");
     }
 
     musicBtn.addEventListener("click", function (e) {
       e.stopPropagation();
-      if (playing) stopMusic(); else startMusic();
+      if (playing && audible && !music.paused) pauseMusic(); else makeAudible();
     });
 
-    // Autoplay saat interaksi pertama (browser blokir autoplay bersuara tanpa gesture)
-    function autoStartOnce() {
-      if (started) return;
-      started = true;
-      startMusic();
-      window.removeEventListener("pointerdown", autoStartOnce);
-      window.removeEventListener("keydown", autoStartOnce);
-      window.removeEventListener("scroll", autoStartOnce);
+    // Hidupkan suara pada interaksi sekecil apa pun (gerak mouse / sentuh / tekan / scroll)
+    var armed = true;
+    function unmuteOnce() {
+      if (!armed) return;
+      armed = false;
+      makeAudible();
+      ["pointerdown", "pointermove", "mousemove", "touchstart", "keydown", "scroll", "click"].forEach(function (ev) {
+        window.removeEventListener(ev, unmuteOnce);
+      });
     }
-    window.addEventListener("pointerdown", autoStartOnce, { passive: true });
-    window.addEventListener("keydown", autoStartOnce);
-    window.addEventListener("scroll", autoStartOnce, { passive: true });
+    ["pointerdown", "pointermove", "mousemove", "touchstart", "keydown", "scroll", "click"].forEach(function (ev) {
+      window.addEventListener(ev, unmuteOnce, { passive: true });
+    });
   }
 
   /* =============================================================
